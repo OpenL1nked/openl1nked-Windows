@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="OpenL1nked - Connect your devices seamlessly" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>OpenL1nked</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+
+  <body>
+    <div class="app-layout">
+      <!-- Sidebar -->
+      <aside class="sidebar glass-panel">
+        <div class="brand">
+          <div class="logo">⚡</div>
+          <h2>OpenL1nked</h2>
+        </div>
+        <nav>
+          <button class="nav-btn active">Devices</button>
+          <button class="nav-btn">Messages</button>
+          <button class="nav-btn">Files</button>
+          <button class="nav-btn">Settings</button>
+        </nav>
+      </aside>
+
+      <!-- Main Content -->
+      <main class="content">
+        <header class="topbar">
+          <h1>Nearby Devices</h1>
+          <div class="status-indicator">
+            <div class="pulse"></div>
+            <span>Scanning Network</span>
+          </div>
+        </header>
+
+        <div id="devices-container" class="devices-grid">
+          <!-- Devices injected here via main.ts -->
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
