@@ -188,7 +188,30 @@ nav {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 1.5rem;
+  width: 100%;
 }
+
+.my-device-info {
+  margin-top: auto;
+  padding: 1.5rem;
+  background: rgba(255, 255, 255, 0.03);
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.my-device-info h3 {
+  font-size: 0.9rem;
+  color: #fff;
+  margin-bottom: 0.5rem;
+  opacity: 0.9;
+}
+
+.my-device-info p {
+  font-size: 0.8rem;
+  color: rgba(255, 255, 255, 0.5);
+  margin-bottom: 0.2rem;
+  font-family: monospace;
+}
+
 
 .device-card {
   background: rgba(30, 41, 59, 0.4);

@@ -1,4 +1,5 @@
 import { listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 
 type IdentityBody = {
   deviceId: string;
@@ -55,8 +56,27 @@ function renderDevices() {
   }
 }
 
+async function renderMyDeviceInfo() {
+  const container = document.getElementById('my-device-info');
+  if (!container) return;
+  
+  try {
+    const info = await invoke<any>('get_device_info');
+    container.innerHTML = `
+      <h3>This Device</h3>
+      <p>Name: ${info.deviceName}</p>
+      <p>Host: ${info.hostname}</p>
+      <p>IP: ${info.ip}</p>
+      <p>ID: ${info.deviceId.substring(0, 8)}...</p>
+    `;
+  } catch (e) {
+    console.error("Failed to get device info:", e);
+  }
+}
+
 async function setup() {
   renderDevices();
+  renderMyDeviceInfo();
   
   // Listen for the event emitted by the Rust UDP discovery task
   await listen<IdentityBody>('device-discovered', (event) => {
