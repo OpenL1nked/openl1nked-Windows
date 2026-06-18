@@ -1,5 +1,6 @@
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ClientConfig, ServerConfig};
 use std::sync::Arc;
 
 /// Generate a self-signed certificate for this device.
@@ -16,34 +17,27 @@ pub fn generate_self_signed() -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'s
 }
 
 /// A TLS client config that accepts ANY server certificate (needed pre-pairing).
-pub fn make_client_config_raw(
-    cert_chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
-) -> rustls::ClientConfig {
-    rustls::ClientConfig::builder_with_provider(
-        rustls::crypto::ring::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()
-    .expect("TLS version config failed")
-    .dangerous()
-    .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert))
-    .with_client_auth_cert(cert_chain, key)
-    .expect("client cert config failed")
+pub fn get_server_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<ServerConfig, String> {
+    let certs = vec![CertificateDer::from(cert_der)];
+    let key = PrivateKeyDer::try_from(key_der).map_err(|e| e.to_string())?;
+
+    let verifier = Arc::new(AcceptAnyClientCert);
+    Ok(ServerConfig::builder_with_protocol_versions(&rustls::ALL_VERSIONS)
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .expect("Failed to build TLS server config"))
 }
 
-/// A TLS server config that requests (but doesn't verify) a client cert.
-pub fn make_server_config_raw(
-    cert_chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
-) -> rustls::ServerConfig {
-    rustls::ServerConfig::builder_with_provider(
-        rustls::crypto::ring::default_provider().into(),
-    )
-    .with_safe_default_protocol_versions()
-    .expect("TLS version config failed")
-    .with_client_cert_verifier(Arc::new(AcceptAnyClientCert))
-    .with_single_cert(cert_chain, key)
-    .expect("server cert config failed")
+pub fn get_client_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<ClientConfig, String> {
+    let certs = vec![CertificateDer::from(cert_der)];
+    let key = PrivateKeyDer::try_from(key_der).map_err(|e| e.to_string())?;
+
+    let verifier = Arc::new(AcceptAnyServerCert);
+    Ok(ClientConfig::builder_with_protocol_versions(&rustls::ALL_VERSIONS)
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_client_auth_cert(certs, key)
+        .expect("Failed to build TLS client config"))
 }
 
 // ---- Certificate verifiers that accept anything (pre-pairing) ----

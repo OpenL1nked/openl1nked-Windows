@@ -80,22 +80,28 @@ fn make_identity(device_id: &str, device_name: &str, tcp_port: Option<u16>) -> S
 ///   TCP initiator (connector) → TLS SERVER  (calls startServerEncryption in Qt)
 ///   TCP acceptor  (listener)  → TLS CLIENT  (calls startClientEncryption in Qt)
 pub async fn start_discovery(
-    app: tauri::AppHandle,
-    device_id: String,
-    device_name: String,
+    manager: crate::network::manager::SharedDeviceManager,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let port: u16 = 1716;
     let local_ip = get_local_ip();
     println!("OpenL1nked: Local IP = {}", local_ip);
 
-    // Generate one TLS cert for the session
-    let (cert_chain_srv, key_srv) = crate::network::tls::generate_self_signed();
-    let (cert_chain_cli, key_cli) = crate::network::tls::generate_self_signed();
+    let (device_id, device_name, cert_der, key_der, app) = {
+        let mgr = manager.read().await;
+        let c = mgr.get_config();
+        use base64::{engine::general_purpose, Engine as _};
+        let c_der = general_purpose::STANDARD.decode(&c.cert_der_b64)?;
+        let k_der = general_purpose::STANDARD.decode(&c.key_der_b64)?;
+        (c.device_id, "OpenL1nked Desktop".to_string(), c_der, k_der, mgr.app_handle.clone())
+    };
+
     let tls_acceptor = TlsAcceptor::from(Arc::new(
-        crate::network::tls::make_server_config_raw(cert_chain_srv, key_srv),
+        crate::network::tls::get_server_config(cert_der.clone(), key_der.clone())?,
     ));
     let tls_connector = TlsConnector::from(Arc::new(
-        crate::network::tls::make_client_config_raw(cert_chain_cli, key_cli),
+        crate::network::tls::get_client_config(cert_der, key_der)?,
     ));
 
     // Sender socket bound to LAN IP so broadcasts go out the right interface
@@ -146,6 +152,7 @@ pub async fn start_discovery(
     let name_rx = device_name.clone();
     let app_rx = app.clone();
     let acceptor2 = tls_acceptor.clone();
+    let manager_for_discovery = manager.clone();
     tokio::spawn(async move {
         let mut buf = [0u8; 8192];
         loop {
@@ -171,6 +178,9 @@ pub async fn start_discovery(
             let my_id = id_rx.clone();
             let my_name = name_rx.clone();
             let acceptor = acceptor2.clone();
+            let id_rx_clone = packet.body.device_id.clone();
+            let manager_clone = manager_for_discovery.clone();
+            let app_rx_inner = app_rx.clone();
 
             tokio::spawn(async move {
                 println!("OpenL1nked: Outbound TCP → {}:{}", phone_ip, phone_tcp_port);
@@ -201,17 +211,56 @@ pub async fn start_discovery(
                 }
                 println!("OpenL1nked: Sent TLS identity (outbound) — phone should now show desktop!");
 
+                let peer_certs = tls.get_ref().1.peer_certificates();
+                let fingerprint = if let Some(certs) = peer_certs {
+                    if let Some(cert) = certs.first() {
+                        use sha2::{Sha256, Digest};
+                        let mut hasher = Sha256::new();
+                        hasher.update(cert.as_ref());
+                        hex::encode(hasher.finalize())
+                    } else { String::new() }
+                } else { String::new() };
+
                 // Step 5: Keep connection alive, read incoming packets
-                let mut reader = BufReader::new(&mut tls);
+                let (reader, mut writer) = tokio::io::split(tls);
+                let mut buf_reader = BufReader::new(reader);
                 let mut line = String::new();
+
+                let mut mgr = manager_clone.write().await;
+                let is_paired = mgr.is_paired(&packet.body.device_id);
+                let mut rx = mgr.broadcast_tx.subscribe();
+                mgr.add_active_device(crate::network::manager::ConnectedDevice {
+                    device_id: packet.body.device_id.clone(),
+                    device_name: packet.body.device_name.clone(),
+                    is_paired,
+                    ip: phone_ip.to_string(),
+                    cert_fingerprint: fingerprint,
+                });
+                drop(mgr);
+
+                let app_tx = app_rx_inner.clone();
+                let filter_id = packet.body.device_id.clone();
+                tokio::spawn(async move {
+                    while let Ok((target_id, msg)) = rx.recv().await {
+                        if target_id == filter_id {
+                            let _ = writer.write_all(msg.as_bytes()).await;
+                        }
+                    }
+                });
+
                 loop {
                     line.clear();
-                    match reader.read_line(&mut line).await {
+                    match buf_reader.read_line(&mut line).await {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
                             let trimmed = line.trim();
                             if !trimmed.is_empty() {
                                 println!("OpenL1nked: Received (outbound TLS): {}", trimmed);
+                                let payload = serde_json::json!({
+                                    "device_id": id_rx_clone,
+                                    "packet": trimmed.to_string()
+                                });
+                                let _ = app_tx.emit("packet-received", payload);
                             }
                         }
                     }
@@ -249,6 +298,8 @@ pub async fn start_discovery(
             let my_id = id_tcp.clone();
             let my_name = name_tcp.clone();
             let connector = connector3.clone();
+            let manager_clone = manager.clone();
+            let app_clone = app.clone();
 
             tokio::spawn(async move {
                 // Step 2+3: Read phone's cleartext identity carefully (no buffering to avoid eating TLS ClientHello)
@@ -289,16 +340,63 @@ pub async fn start_discovery(
                 println!("OpenL1nked: Sent TLS identity (inbound) — phone should now show desktop!");
 
                 // Step 6: Keep alive, read messages
-                let mut reader = BufReader::new(&mut tls);
+                let peer_certs = tls.get_ref().1.peer_certificates();
+                let fingerprint = if let Some(certs) = peer_certs {
+                    if let Some(cert) = certs.first() {
+                        use sha2::{Sha256, Digest};
+                        let mut hasher = Sha256::new();
+                        hasher.update(cert.as_ref());
+                        hex::encode(hasher.finalize())
+                    } else { String::new() }
+                } else { String::new() };
+
+                let (reader, mut writer) = tokio::io::split(tls);
+                let mut buf_reader = BufReader::new(reader);
                 let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let trimmed = line.trim();
-                            if !trimmed.is_empty() {
-                                println!("OpenL1nked: Received (inbound TLS): {}", trimmed);
+
+                // For inbound, we need to parse the identity packet to get the device ID
+                let inbound_packet: Result<IdentityPacket, _> = serde_json::from_str(&phone_identity_line);
+                if let Ok(p) = inbound_packet {
+                    let inbound_device_id = p.body.device_id.clone();
+                    let mut mgr = manager_clone.write().await;
+                    let is_paired = mgr.is_paired(&p.body.device_id);
+                    let mut rx = mgr.broadcast_tx.subscribe();
+                    mgr.add_active_device(crate::network::manager::ConnectedDevice {
+                        device_id: p.body.device_id.clone(),
+                        device_name: p.body.device_name.clone(),
+                        is_paired,
+                        ip: peer.ip().to_string(),
+                        cert_fingerprint: fingerprint,
+                    });
+                    drop(mgr);
+                    
+                    println!("OpenL1nked: Emitting device-discovered for {}", p.body.device_name);
+                    let _ = app_clone.emit("device-discovered", p.body.clone());
+
+                    let app_tx = app_clone.clone();
+                    let filter_id = p.body.device_id.clone();
+                    tokio::spawn(async move {
+                        while let Ok((target_id, msg)) = rx.recv().await {
+                            if target_id == filter_id {
+                                let _ = writer.write_all(msg.as_bytes()).await;
+                            }
+                        }
+                    });
+
+                    loop {
+                        line.clear();
+                        match buf_reader.read_line(&mut line).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let trimmed = line.trim();
+                                if !trimmed.is_empty() {
+                                    println!("OpenL1nked: Received (inbound TLS): {}", trimmed);
+                                    let payload = serde_json::json!({
+                                        "device_id": inbound_device_id,
+                                        "packet": trimmed.to_string()
+                                    });
+                                    let _ = app_tx.emit("packet-received", payload);
+                                }
                             }
                         }
                     }
